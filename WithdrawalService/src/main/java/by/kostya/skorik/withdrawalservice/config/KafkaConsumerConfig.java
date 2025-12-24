@@ -1,0 +1,80 @@
+package by.kostya.skorik.withdrawalservice.config;
+
+import by.kostya.skorik.core.exceptions.NonRetryableException;
+import by.kostya.skorik.core.exceptions.RetryableException;
+import org.apache.kafka.clients.consumer.ConsumerConfig;
+import org.apache.kafka.clients.producer.ProducerConfig;
+import org.apache.kafka.common.serialization.StringDeserializer;
+import org.apache.kafka.common.serialization.StringSerializer;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.core.env.Environment;
+import org.springframework.kafka.config.ConcurrentKafkaListenerContainerFactory;
+import org.springframework.kafka.core.*;
+import org.springframework.kafka.listener.*;
+import org.springframework.kafka.support.serializer.ErrorHandlingDeserializer;
+import org.springframework.kafka.support.serializer.JacksonJsonDeserializer;
+import org.springframework.kafka.support.serializer.JacksonJsonSerializer;
+import org.springframework.util.backoff.BackOff;
+import org.springframework.util.backoff.FixedBackOff;
+
+import java.util.HashMap;
+import java.util.Map;
+
+@Configuration
+public class KafkaConsumerConfig {
+
+    @Autowired
+    private Environment environment;
+
+    @Bean
+    ConsumerFactory<String,Object> consumerFactory(){
+        Map<String,Object> factory = new HashMap<>();
+        factory.put(ConsumerConfig.BOOTSTRAP_SERVERS_CONFIG,environment.getProperty("spring.kafka.bootstrap-servers"));
+        factory.put(ConsumerConfig.KEY_DESERIALIZER_CLASS_CONFIG, StringDeserializer.class);
+        factory.put(ConsumerConfig.VALUE_DESERIALIZER_CLASS_CONFIG,ErrorHandlingDeserializer.class);
+        factory.put(ErrorHandlingDeserializer.VALUE_DESERIALIZER_CLASS, JacksonJsonDeserializer.class);
+        factory.put(ConsumerConfig.GROUP_ID_CONFIG,environment.getProperty("spring.kafka.consumer.group-id"));
+        factory.put(JacksonJsonDeserializer.TRUSTED_PACKAGES,environment.getProperty("spring.kafka.consumer.properties.sping.json.trusted.packages"));
+        factory.put(ConsumerConfig.ISOLATION_LEVEL_CONFIG,environment.getProperty("spring.kafka.consumer.isolation-level"));
+
+        return new DefaultKafkaConsumerFactory<>(factory);
+
+    }
+
+    @Bean
+    ConcurrentKafkaListenerContainerFactory<String,Object> kafkaListenerContainerFactory(
+            ConsumerFactory<String,Object> consumerFactory,
+            KafkaTemplate<String,Object> kafkaTemplate){
+        ConcurrentKafkaListenerContainerFactory<String,Object> containerFactory = new ConcurrentKafkaListenerContainerFactory<>();
+
+        ConsumerRecordRecoverer consumerRecordRecoverer = new DeadLetterPublishingRecoverer(kafkaTemplate);
+
+        DefaultErrorHandler defaultErrorHandler = new DefaultErrorHandler(consumerRecordRecoverer,
+                new FixedBackOff(3000,3));
+
+        defaultErrorHandler.addNotRetryableExceptions(NonRetryableException.class);
+        defaultErrorHandler.addRetryableExceptions(RetryableException.class);
+
+
+        containerFactory.setCommonErrorHandler(defaultErrorHandler);
+        containerFactory.setConsumerFactory(consumerFactory);
+        return containerFactory;
+    }
+
+
+    @Bean
+    ProducerFactory<String,Object> producerFactory(){
+        Map<String, Object> factory = new HashMap<>();
+        factory.put(ProducerConfig.BOOTSTRAP_SERVERS_CONFIG, environment.getProperty("spring.kafka.bootstrap-servers"));
+        factory.put(ProducerConfig.KEY_SERIALIZER_CLASS_CONFIG, StringSerializer.class);
+        factory.put(ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG, JacksonJsonSerializer.class);
+        return new DefaultKafkaProducerFactory<>(factory);
+    }
+
+    @Bean
+    KafkaTemplate<String,Object> kafkaTemplate(ProducerFactory<String,Object> producerFactory){
+        return new KafkaTemplate<>(producerFactory);
+    }
+}
